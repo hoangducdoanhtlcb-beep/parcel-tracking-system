@@ -1,7 +1,8 @@
 @trackingUrl = http://localhost:5066
 @notifyUrl = http://localhost:5229
+@code = TRK-20261127-C7B449
 
-### 1. Tạo bưu gửi mới
+### 1. Tạo bưu gửi mới (trạng thái ban đầu: Created)
 POST {{trackingUrl}}/shipments
 Content-Type: application/json
 
@@ -11,8 +12,18 @@ Content-Type: application/json
   "location": "Thái Nguyên"
 }
 
-### 2. Chuyển trạng thái hợp lệ: InTransit -> AtHub
-POST {{trackingUrl}}/shipments/TRK-20261127-C7B449/events
+### 2. Chuyển trạng thái hợp lệ: Created -> InTransit
+POST {{trackingUrl}}/shipments/{{code}}/events
+Content-Type: application/json
+
+{
+  "status": "InTransit",
+  "location": "Bưu cục trung tâm Thái Nguyên",
+  "note": "Bắt đầu vận chuyển"
+}
+
+### 3. Chuyển trạng thái hợp lệ: InTransit -> AtHub
+POST {{trackingUrl}}/shipments/{{code}}/events
 Content-Type: application/json
 
 {
@@ -21,7 +32,27 @@ Content-Type: application/json
   "note": "Đã tới kho trung chuyển"
 }
 
-### 3. Chuyển trạng thái không hợp lệ: InTransit -> Created (kỳ vọng 400 Bad Request)
+### 4. Chuyển trạng thái hợp lệ: AtHub -> Delivered
+POST {{trackingUrl}}/shipments/{{code}}/events
+Content-Type: application/json
+
+{
+  "status": "Delivered",
+  "location": "Địa chỉ người nhận",
+  "note": "Giao hàng thành công"
+}
+
+### 5. Chặn cập nhật sau khi đã Delivered (kỳ vọng 400 Bad Request)
+POST {{trackingUrl}}/shipments/{{code}}/events
+Content-Type: application/json
+
+{
+  "status": "InTransit",
+  "location": "Thái Nguyên",
+  "note": "Thử cập nhật lại sau khi đã giao"
+}
+
+### 6. Chuyển trạng thái sai quy tắc: InTransit -> Created (kỳ vọng 400 Bad Request)
 POST {{trackingUrl}}/shipments/TRK-20261127-A2D073/events
 Content-Type: application/json
 
@@ -31,5 +62,8 @@ Content-Type: application/json
   "note": "Test chặn sai trạng thái"
 }
 
-### 4. Xem thông báo nhận được ở NotificationService
+### 7. Xem chi tiết và lịch sử hành trình bưu gửi
+GET {{trackingUrl}}/shipments/{{code}}/history
+
+### 8. Xem thông báo đã nhận ở NotificationService
 GET {{notifyUrl}}/notifications

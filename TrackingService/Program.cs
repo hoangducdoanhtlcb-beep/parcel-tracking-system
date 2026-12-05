@@ -5,27 +5,30 @@ using TrackingService.Data;
 using TrackingService.Messaging;
 using TrackingService.Models;
 
-
 var builder = WebApplication.CreateBuilder(args);
 
 var connString = builder.Configuration.GetConnectionString("Postgres")
     ?? "Host=localhost;Port=5432;Database=tracking_db;Username=user;Password=password";
-    
 
 builder.Services.AddDbContext<TrackingDbContext>(opt => opt.UseNpgsql(connString));
-
-
 
 var mqHost = builder.Configuration["RabbitMq:Host"] ?? "localhost";
 var mqUser = builder.Configuration["RabbitMq:User"] ?? "guest";
 var mqPass = builder.Configuration["RabbitMq:Password"] ?? "guest";
+
 builder.Services.ConfigureHttpJsonOptions(options =>
 {
     options.SerializerOptions.Converters.Add(new JsonStringEnumConverter());
 });
 
-builder.Services.AddSingleton<IEventPublisher>(_ =>
-    RabbitMqEventPublisher.CreateAsync(mqHost, mqUser, mqPass).GetAwaiter().GetResult());
+builder.Services.AddSingleton<IEventPublisher>(sp =>
+{
+    var logger = sp.GetRequiredService<ILogger<RabbitMqEventPublisher>>();
+    return RabbitMqEventPublisher
+        .CreateAsync(mqHost, mqUser, mqPass, logger)
+        .GetAwaiter()
+        .GetResult();
+});
 
 var app = builder.Build();
 
@@ -102,12 +105,13 @@ app.MapGet("/shipments/{trackingCode}", async (
     TrackingDbContext db,
     CancellationToken ct) =>
 {
+    var code = trackingCode.Trim();
     var shipment = await db.Shipments
         .AsNoTracking()
-        .FirstOrDefaultAsync(s => s.TrackingCode == trackingCode, ct);
+        .FirstOrDefaultAsync(s => s.TrackingCode == code, ct);
 
     if (shipment is null)
-        return Results.NotFound(new { message = "Không tìm thấy bưu gửi", trackingCode });
+        return Results.NotFound(new { message = "Không tìm thấy bưu gửi", trackingCode = code });
 
     return Results.Ok(new ShipmentDto(
         shipment.TrackingCode,
@@ -127,12 +131,14 @@ app.MapPost("/shipments/{trackingCode}/events", async (
     IEventPublisher publisher,
     CancellationToken ct) =>
 {
+    var code = trackingCode.Trim();
+
     if (string.IsNullOrWhiteSpace(req.Location))
         return Results.BadRequest(new { message = "Location là bắt buộc." });
 
-    var shipment = await db.Shipments.FirstOrDefaultAsync(s => s.TrackingCode == trackingCode, ct);
+    var shipment = await db.Shipments.FirstOrDefaultAsync(s => s.TrackingCode == code, ct);
     if (shipment is null)
-        return Results.NotFound(new { message = "Không tìm thấy bưu gửi", trackingCode });
+        return Results.NotFound(new { message = "Không tìm thấy bưu gửi", trackingCode = code });
 
     if (!ShipmentStateMachine.CanTransition(shipment.Status, req.Status))
     {
@@ -149,7 +155,7 @@ app.MapPost("/shipments/{trackingCode}/events", async (
 
     var evt = new ShipmentEvent
     {
-        TrackingCode = trackingCode,
+        TrackingCode = code,
         Status = req.Status,
         Location = req.Location.Trim(),
         Note = req.Note?.Trim(),
@@ -193,13 +199,14 @@ app.MapGet("/shipments/{trackingCode}/history", async (
     TrackingDbContext db,
     CancellationToken ct) =>
 {
+    var code = trackingCode.Trim();
     var shipment = await db.Shipments
         .AsNoTracking()
         .Include(s => s.History)
-        .FirstOrDefaultAsync(s => s.TrackingCode == trackingCode, ct);
+        .FirstOrDefaultAsync(s => s.TrackingCode == code, ct);
 
     if (shipment is null)
-        return Results.NotFound(new { message = "Không tìm thấy bưu gửi", trackingCode });
+        return Results.NotFound(new { message = "Không tìm thấy bưu gửi", trackingCode = code });
 
     var events = shipment.History
         .OrderBy(e => e.Timestamp)
