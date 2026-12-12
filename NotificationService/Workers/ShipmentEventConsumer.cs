@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.Json;
 using RabbitMQ.Client;
 using RabbitMQ.Client.Events;
+using NotificationService.RealTime;
 using NotificationService.Services;
 
 namespace NotificationService.Workers;
@@ -10,14 +11,20 @@ public class ShipmentEventConsumer : BackgroundService
 {
     private readonly IConfiguration _config;
     private readonly NotificationStore _store;
+    private readonly TrackingWebSocketManager _wsManager;
     private readonly ILogger<ShipmentEventConsumer> _logger;
     private const string ExchangeName = "shipment.events";
     private const string QueueName = "notification.shipment-events";
 
-    public ShipmentEventConsumer(IConfiguration config, NotificationStore store, ILogger<ShipmentEventConsumer> logger)
+    public ShipmentEventConsumer(
+        IConfiguration config,
+        NotificationStore store,
+        TrackingWebSocketManager wsManager,
+        ILogger<ShipmentEventConsumer> logger)
     {
         _config = config;
         _store = store;
+        _wsManager = wsManager;
         _logger = logger;
     }
 
@@ -65,6 +72,8 @@ public class ShipmentEventConsumer : BackgroundService
                         );
 
                         _store.Add(msg);
+                        await _wsManager.BroadcastAsync(msg.TrackingCode, msg, stoppingToken);
+
                         _logger.LogInformation("Thông báo bưu gửi {Code}: {Prev} -> {Curr} tại {Loc}",
                             msg.TrackingCode, msg.PreviousStatus, msg.Status, msg.Location);
 

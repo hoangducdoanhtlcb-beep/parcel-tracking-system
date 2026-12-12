@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="vi">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Theo dõi bưu gửi thời gian thực (WebSocket)</title>
+    <style>
+      body {
+        font-family: Arial, sans-serif;
+        max-width: 760px;
+        margin: 2rem auto;
+        padding: 0 1rem;
+      }
+      .row {
+        display: flex;
+        gap: 0.5rem;
+        margin-bottom: 1rem;
+        flex-wrap: wrap;
+      }
+      input {
+        padding: 0.5rem;
+        flex: 1;
+        min-width: 220px;
+      }
+      button {
+        padding: 0.5rem 1rem;
+        cursor: pointer;
+      }
+      #log {
+        background: #111827;
+        color: #e5e7eb;
+        padding: 1rem;
+        border-radius: 6px;
+        min-height: 260px;
+        white-space: pre-wrap;
+        font-family: Consolas, monospace;
+      }
+    </style>
+  </head>
+  <body>
+    <h2>Theo dõi bưu gửi thời gian thực (WebSocket)</h2>
+
+    <div class="row">
+      <input
+        id="baseUrl"
+        value="ws://localhost:5229"
+        placeholder="ws:http://localhost:5229"
+      />
+      <input
+        id="trackingCode"
+        value="TRK-20261212-74253E"
+        placeholder="Mã vận đơn (để trống để nghe tất cả *)"
+      />
+      <button id="connectBtn">Kết nối</button>
+      <button id="disconnectBtn" disabled>Ngắt kết nối</button>
+      <button id="clearBtn">Xóa log</button>
+    </div>
+
+    <div id="log"></div>
+
+    <script>
+      let socket = null;
+      const logEl = document.getElementById("log");
+      const baseUrlEl = document.getElementById("baseUrl");
+      const codeEl = document.getElementById("trackingCode");
+      const connectBtn = document.getElementById("connectBtn");
+      const disconnectBtn = document.getElementById("disconnectBtn");
+      const clearBtn = document.getElementById("clearBtn");
+
+      function appendLog(line) {
+        const now = new Date().toISOString();
+        logEl.textContent += `[${now}] ${line}\n`;
+        logEl.scrollTop = logEl.scrollHeight;
+      }
+
+      connectBtn.addEventListener("click", () => {
+        const base = baseUrlEl.value.trim().replace(/\/+$/, "");
+        const code = codeEl.value.trim();
+        const url = code
+          ? `${base}/ws/track/${encodeURIComponent(code)}`
+          : `${base}/ws/track`;
+
+        appendLog(`Đang kết nối tới ${url} ...`);
+        socket = new WebSocket(url);
+
+        socket.onopen = () => {
+          appendLog(
+            "Đã kết nối. Đang chờ sự kiện cập nhật trạng thái bưu gửi...",
+          );
+          connectBtn.disabled = true;
+          disconnectBtn.disabled = false;
+        };
+
+        socket.onmessage = (event) => {
+          try {
+            const parsed = JSON.parse(event.data);
+            appendLog(`NHẬN ĐƯỢC SỰ KIỆN:\n${JSON.stringify(parsed, null, 2)}`);
+          } catch {
+            appendLog(`DỮ LIỆU THÔ: ${event.data}`);
+          }
+        };
+
+        socket.onclose = (event) => {
+          appendLog(
+            `Đã ngắt kết nối (code=${event.code}, reason=${event.reason || "không có"})`,
+          );
+          connectBtn.disabled = false;
+          disconnectBtn.disabled = true;
+          socket = null;
+        };
+
+        socket.onerror = () => {
+          appendLog(
+            "Lỗi WebSocket. Kiểm tra lại địa chỉ và cổng của NotificationService.",
+          );
+        };
+      });
+
+      disconnectBtn.addEventListener("click", () => {
+        if (socket && socket.readyState === WebSocket.OPEN) {
+          socket.close(1000, "Client đóng kết nối");
+        }
+      });
+
+      clearBtn.addEventListener("click", () => {
+        logEl.textContent = "";
+      });
+    </script>
+  </body>
+</html>

@@ -1,8 +1,8 @@
 @trackingUrl = http://localhost:5066
 @notifyUrl = http://localhost:5229
-@code = TRK-20261127-C7B449
+@code = TRK-20261212-74253E
 
-### 1. Tạo bưu gửi mới (trạng thái ban đầu: Created)
+### 1. Tạo bưu gửi mới -> copy trackingCode trả về dán vào @code ở trên
 POST {{trackingUrl}}/shipments
 Content-Type: application/json
 
@@ -12,7 +12,7 @@ Content-Type: application/json
   "location": "Thái Nguyên"
 }
 
-### 2. Chuyển trạng thái hợp lệ: Created -> InTransit
+### 2. Created -> InTransit (kỳ vọng 200)
 POST {{trackingUrl}}/shipments/{{code}}/events
 Content-Type: application/json
 
@@ -22,7 +22,7 @@ Content-Type: application/json
   "note": "Bắt đầu vận chuyển"
 }
 
-### 3. Chuyển trạng thái hợp lệ: InTransit -> AtHub
+### 3. InTransit -> AtHub (kỳ vọng 200)
 POST {{trackingUrl}}/shipments/{{code}}/events
 Content-Type: application/json
 
@@ -32,7 +32,7 @@ Content-Type: application/json
   "note": "Đã tới kho trung chuyển"
 }
 
-### 4. Chuyển trạng thái hợp lệ: AtHub -> Delivered
+### 4. AtHub -> Delivered (kỳ vọng 200)
 POST {{trackingUrl}}/shipments/{{code}}/events
 Content-Type: application/json
 
@@ -42,7 +42,15 @@ Content-Type: application/json
   "note": "Giao hàng thành công"
 }
 
-### 5. Chặn cập nhật sau khi đã Delivered (kỳ vọng 400 Bad Request)
+### 5. Xem lịch sử bưu gửi (kỳ vọng 200)
+GET {{trackingUrl}}/shipments/{{code}}/history
+
+### 6. Xem thông báo ở NotificationService (kỳ vọng 200)
+GET {{notifyUrl}}/notifications
+
+### --- Các ca kiểm thử lỗi (kỳ vọng 400) ---
+
+### 7. Chặn cập nhật sau khi đã Delivered (kỳ vọng 400)
 POST {{trackingUrl}}/shipments/{{code}}/events
 Content-Type: application/json
 
@@ -52,8 +60,8 @@ Content-Type: application/json
   "note": "Thử cập nhật lại sau khi đã giao"
 }
 
-### 6. Chuyển trạng thái sai quy tắc: InTransit -> Created (kỳ vọng 400 Bad Request)
-POST {{trackingUrl}}/shipments/TRK-20261127-A2D073/events
+### 8. Chuyển trạng thái sai quy tắc (kỳ vọng 400)
+POST {{trackingUrl}}/shipments/{{code}}/events
 Content-Type: application/json
 
 {
@@ -61,9 +69,3 @@ Content-Type: application/json
   "location": "Thái Nguyên",
   "note": "Test chặn sai trạng thái"
 }
-
-### 7. Xem chi tiết và lịch sử hành trình bưu gửi
-GET {{trackingUrl}}/shipments/{{code}}/history
-
-### 8. Xem thông báo đã nhận ở NotificationService
-GET {{notifyUrl}}/notifications
