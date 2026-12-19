@@ -1,5 +1,10 @@
+using System.IdentityModel.Tokens.Jwt;
+using System.Security.Claims;
+using System.Text;
 using System.Text.Json.Serialization;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.IdentityModel.Tokens;
 using TrackingService.Contracts;
 using TrackingService.Data;
 using TrackingService.Messaging;
@@ -21,6 +26,32 @@ builder.Services.ConfigureHttpJsonOptions(options =>
     options.SerializerOptions.Converters.Add(new JsonStringEnumConverter());
 });
 
+// JWT Authentication & RBAC Authorization
+var jwtSecret = builder.Configuration["Jwt:Key"] ?? "DemoJwtKey_ChangeMe_InProduction_1234567890";
+var jwtIssuer = builder.Configuration["Jwt:Issuer"] ?? "ParcelTrackingSystem";
+var jwtAudience = builder.Configuration["Jwt:Audience"] ?? "ParcelTrackingClient";
+var signingKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(jwtSecret));
+
+builder.Services
+    .AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
+    .AddJwtBearer(options =>
+    {
+        options.TokenValidationParameters = new TokenValidationParameters
+        {
+            ValidateIssuer = true,
+            ValidIssuer = jwtIssuer,
+            ValidateAudience = true,
+            ValidAudience = jwtAudience,
+            ValidateIssuerSigningKey = true,
+            IssuerSigningKey = signingKey,
+            ValidateLifetime = true,
+            ClockSkew = TimeSpan.FromMinutes(1),
+            RoleClaimType = ClaimTypes.Role
+        };
+    });
+
+builder.Services.AddAuthorization();
+
 builder.Services.AddSingleton<IEventPublisher>(sp =>
 {
     var logger = sp.GetRequiredService<ILogger<RabbitMqEventPublisher>>();
@@ -30,7 +61,19 @@ builder.Services.AddSingleton<IEventPublisher>(sp =>
         .GetResult();
 });
 
+builder.Services.AddCors(options =>
+{
+    options.AddDefaultPolicy(policy =>
+        policy.AllowAnyOrigin()
+              .AllowAnyHeader()
+              .AllowAnyMethod());
+});
+
 var app = builder.Build();
+
+app.UseCors();
+app.UseAuthentication();
+app.UseAuthorization();
 
 using (var scope = app.Services.CreateScope())
 {
@@ -38,7 +81,45 @@ using (var scope = app.Services.CreateScope())
     db.Database.Migrate();
 }
 
-// POST /shipments
+// POST /auth/login (Tài khoản mẫu: operator/123456 -> Operator, customer/123456 -> Customer)
+app.MapPost("/auth/login", (LoginRequest req) =>
+{
+    var user = req.Username?.Trim().ToLowerInvariant();
+    var pass = req.Password ?? string.Empty;
+
+    string? role = (user, pass) switch
+    {
+        ("operator", "123456") => "Operator",
+        ("customer", "123456") => "Customer",
+        _ => null
+    };
+
+    if (role is null || string.IsNullOrWhiteSpace(user))
+    {
+        return Results.Unauthorized();
+    }
+
+    var claims = new[]
+    {
+        new Claim(JwtRegisteredClaimNames.Sub, user),
+        new Claim(ClaimTypes.Name, user),
+        new Claim(ClaimTypes.Role, role)
+    };
+
+    var creds = new SigningCredentials(signingKey, SecurityAlgorithms.HmacSha256);
+    var tokenDescriptor = new JwtSecurityToken(
+        issuer: jwtIssuer,
+        audience: jwtAudience,
+        claims: claims,
+        expires: DateTime.UtcNow.AddHours(12),
+        signingCredentials: creds
+    );
+
+    var token = new JwtSecurityTokenHandler().WriteToken(tokenDescriptor);
+    return Results.Ok(new LoginResponse(token, role, user));
+});
+
+// POST /shipments — Chỉ Operator mới được tạo bưu gửi
 app.MapPost("/shipments", async (
     CreateShipmentRequest req,
     TrackingDbContext db,
@@ -97,9 +178,9 @@ app.MapPost("/shipments", async (
         shipment.Status,
         shipment.Timestamp
     ));
-});
+}).RequireAuthorization(policy => policy.RequireRole("Operator"));
 
-// GET /shipments/{trackingCode}
+// GET /shipments/{trackingCode} — Operator & Customer đã đăng nhập đều tra cứu được
 app.MapGet("/shipments/{trackingCode}", async (
     string trackingCode,
     TrackingDbContext db,
@@ -121,9 +202,9 @@ app.MapGet("/shipments/{trackingCode}", async (
         shipment.Status,
         shipment.Timestamp
     ));
-});
+}).RequireAuthorization();
 
-// POST /shipments/{trackingCode}/events
+// POST /shipments/{trackingCode}/events — Chỉ Operator mới được cập nhật trạng thái
 app.MapPost("/shipments/{trackingCode}/events", async (
     string trackingCode,
     CreateShipmentEventRequest req,
@@ -191,9 +272,9 @@ app.MapPost("/shipments/{trackingCode}/events", async (
         shipment.Status,
         shipment.Timestamp
     ));
-});
+}).RequireAuthorization(policy => policy.RequireRole("Operator"));
 
-// GET /shipments/{trackingCode}/history
+// GET /shipments/{trackingCode}/history — Operator & Customer đã đăng nhập đều xem được lịch sử
 app.MapGet("/shipments/{trackingCode}/history", async (
     string trackingCode,
     TrackingDbContext db,
@@ -202,16 +283,17 @@ app.MapGet("/shipments/{trackingCode}/history", async (
     var code = trackingCode.Trim();
     var shipment = await db.Shipments
         .AsNoTracking()
-        .Include(s => s.History)
         .FirstOrDefaultAsync(s => s.TrackingCode == code, ct);
 
     if (shipment is null)
         return Results.NotFound(new { message = "Không tìm thấy bưu gửi", trackingCode = code });
 
-    var events = shipment.History
+    var events = await db.ShipmentEvents
+        .AsNoTracking()
+        .Where(e => e.TrackingCode == code)
         .OrderBy(e => e.Timestamp)
         .Select(e => new ShipmentEventDto(e.Id, e.TrackingCode, e.Status, e.Location, e.Note, e.Timestamp))
-        .ToList();
+        .ToListAsync(ct);
 
     return Results.Ok(new ShipmentHistoryDto(
         shipment.TrackingCode,
@@ -222,6 +304,9 @@ app.MapGet("/shipments/{trackingCode}/history", async (
         shipment.Timestamp,
         events
     ));
-});
+}).RequireAuthorization();
 
 app.Run();
+
+public sealed record LoginRequest(string? Username, string? Password);
+public sealed record LoginResponse(string Token, string Role, string Username);

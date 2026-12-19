@@ -1,54 +1,58 @@
-## Tài liệu tiến độ phát triển dự án ParcelTrackingSystem (Tuần 1 – Tuần 4)
+# Parcel Tracking System
 
-### Tuần 1: Khởi tạo kiến trúc hệ thống, cơ sở dữ liệu & CRUD bưu gửi cơ bản
+## Hệ thống theo dõi bưu gửi và sự kiện hành trình theo thời gian thực (**Real-time Parcel Tracking**), thiết kế theo kiến trúc hướng sự kiện (Event-Driven Microservices). Hệ thống hỗ trợ xác thực JWT, lưu trữ lịch sử trạng thái với PostgreSQL, truyền thông điệp bất đồng bộ qua RabbitMQ và đẩy cập nhật trực tiếp xuống trình duyệt qua SignalR.
 
-- **Tổ chức dịch vụ & cấu trúc dự án:**
-  - Khởi tạo kiến trúc phân tách dịch vụ gồm `TrackingService` (xử lý nghiệp vụ tạo đơn, chuyển trạng thái, truy vấn lịch sử) và `NotificationService` (tiếp nhận và phát thông báo cập nhật trạng thái).
-  - Thiết lập kết nối cơ sở dữ liệu quan hệ **PostgreSQL** để lưu trữ thông tin bưu gửi và lịch sử thay đổi trạng thái.
-- **Mô hình dữ liệu cốt lõi:**
-  - Định nghĩa bưu gửi với mã vận đơn định dạng `TRK-YYYYMMDD-XXXXXX` (ví dụ `TRK-20261212-74253E`), thông tin người gửi (`sender`), người nhận (`receiver`), địa điểm (`location`), trạng thái hiện tại (`status`) và mốc thời gian (`timestamp`).
-  - Lưu vết từng lần cập nhật hành trình để phục vụ truy xuất lịch sử xuyên suốt vòng đời đơn hàng.
-- **API & kiểm thử ban đầu:**
-  - Xây dựng endpoint tạo bưu gửi mới `POST /shipments` (trả `201 Created` kèm thông tin bưu gửi và trạng thái khởi tạo `Created`) cùng các endpoint truy vấn lịch sử `GET /shipments/{code}/history` và thông báo `GET /notifications`.
-  - Tạo file `test-api.http` để chuẩn hóa các kịch bản gọi API trực tiếp từ IDE/editor.
+## 1. Kiến trúc hệ thống
 
----
+```text
+[ React Frontend (5173) ]
+       │         ▲
+  REST │         │ SignalR (WebSocket / _connection.json)
+ (JWT) ▼         │
+[ TrackingService (5066) ] ──(publish)──► [ RabbitMQ (5672) ] ──(consume)──► [ NotificationService (5229) ]
+       │
+       ▼
+[ PostgreSQL: tracking_db (5432) ]
+Service Vai trò chính Công nghệ Port mặc định Frontend Giao diện tra cứu, tạo bưu gửi, cập nhật trạng thái (Operator) & theo dõi timeline realtimeReact + Vite5173TrackingServiceXác thực JWT, quản lý bưu gửi & lịch sử sự kiện, publish domain eventsASP.NET Core / EF Core5066NotificationServiceConsume sự kiện từ RabbitMQ & broadcast tới SignalR Hub theo trackingCodeASP.NET Core / SignalR5229PostgreSQLLưu trữ bảng Shipments và ShipmentEvents (tracking_db)PostgreSQL5432RabbitMQMessage broker trung gian giữa TrackingService và NotificationServiceRabbitMQ56722. Cấu trúc thư mụcParcelTrackingSystem/
+├── frontend/                   # React SPA (Live API mode)
+│   └── src/
+│       └── App.jsx             # Tra cứu, JWT auth, chuẩn hóa history & SignalR client
+├── TrackingService/            # Core API service
+│   ├── Contracts/              # Request/Response & event contracts
+│   ├── Data/                   # DbContext & EF Core Migrations
+│   ├── Messaging/              # RabbitMQ event publisher
+│   └── Models/                 # Domain entities (Shipment, ShipmentEvent)
+├── NotificationService/        # Realtime notification service
+│   ├── RealTime/               # SignalR Hub
+│   ├── Services/               # Broadcast helpers
+│   └── Workers/                # RabbitMQ background consumers
+└── README.md
+3. Cài đặt & Khởi chạy (Local / Live API)Yêu cầu môi trường.NET SDK (phiên bản khớp với file .csproj của TrackingService và NotificationService)Node.js 18+ và npmPostgreSQL (đã tạo database tracking_db)RabbitMQ đang chạy ở cổng 5672Bước 1: Khởi chạy hạ tầng dữ liệuĐảm bảo container hoặc service PostgreSQL (tracking_db, port 5432) và RabbitMQ (port 5672) đã sẵn sàng.Bước 2: Chạy Backend ServicesMở 2 terminal riêng tại thư mục gốc của dự án:Bash# Terminal 1: TrackingService
+dotnet run --project TrackingService
 
-### Tuần 2: Quy tắc chuyển trạng thái (State Machine) & tích hợp RabbitMQ
-
-- **Kiểm soát luồng chuyển trạng thái (State Machine):**
-  - Định nghĩa các trạng thái vòng đời bưu gửi (`Created` -> `InTransit` -> `AtHub` -> `Delivered`, cùng các nhánh kiểm soát trạng thái kết thúc/sai quy tắc).
-  - Chặn các chuyển đổi không hợp lệ—như cập nhật trạng thái sau khi đã `Delivered`, nhảy bước hoặc quay ngược trạng thái trái quy tắc—và trả về `400 Bad Request` kèm lý do từ chối.
-- **Giao tiếp bất đồng bộ qua RabbitMQ:**
-  - Khi `TrackingService` cập nhật trạng thái thành công vào PostgreSQL, hệ thống publish sự kiện chuyển trạng thái lên **RabbitMQ** thay vì gắn chặt trực tiếp vào luồng HTTP phản hồi client.
-  - Phía `NotificationService`, triển khai consumer lắng nghe hàng đợi từ RabbitMQ để xử lý sự kiện bất đồng bộ và lưu/cập nhật thông báo.
-
----
-
-### Tuần 3: Siết chặt độ tin cậy luồng sự kiện, retry & kiểm thử nghiệp vụ
-
-- **Độ tin cậy & xử lý lỗi:**
-  - Củng cố logic kiểm tra chuyển trạng thái nghiêm ngặt ở tầng nghiệp vụ và bổ sung cơ chế retry khi xử lý sự kiện qua RabbitMQ để hạn chế mất hoặc kẹt event khi có lỗi tạm thời.
-  - Rà soát tính nhất quán giữa dữ liệu bưu gửi/lịch sử trong PostgreSQL, thông điệp trên RabbitMQ và dữ liệu hiển thị ở `NotificationService`.
-- **Kiểm thử chuỗi nghiệp vụ & đồng bộ biến test:**
-  - Kiểm thử đầy đủ chuỗi gọi API trong `test-api.http` (tạo đơn -> chuyển trạng thái hợp lệ -> cố tình gửi các ca sai trạng thái để xác nhận `400 Bad Request` -> xem lịch sử và danh sách thông báo).
-  - Làm rõ cơ chế `trackingCode` do hệ thống sinh tự động ở `POST /shipments` và cách cập nhật biến `@code` để các request phía sau trỏ đúng bưu gửi vừa tạo.
-
----
-
-### Tuần 4: Thông báo thời gian thực qua WebSocket, kiểm thử E2E & chốt mốc `week-4`
-
-- **Kiến trúc real-time & quản lý kết nối:**
-  - `TrackingService` (`http://localhost:5066`): Nhận request tạo/cập nhật trạng thái, xác thực state machine, lưu PostgreSQL và publish event lên RabbitMQ.
-  - `RabbitMQ`: Vận chuyển event chuyển trạng thái từ `TrackingService` tới consumer của `NotificationService`.
-  - `NotificationService` (`http://localhost:5229`):
-    - `ShipmentEventConsumer` tiêu thụ event từ RabbitMQ và chuyển tiếp sang tầng quản lý WebSocket.
-    - `TrackingWebSocketManager` duy trì các kết nối client đang mở thông qua `ConcurrentDictionary`, hỗ trợ đăng ký theo từng `trackingCode` (`ws://localhost:5229/ws/track/{trackingCode}`) hoặc nghe toàn bộ kênh (`ws://localhost:5229/ws/track`).
-- **Công cụ & quy trình kiểm thử End-to-End:**
-  - Sử dụng `ws-test.html` (và `ws-multi-test.mjs` cho kịch bản nhiều client) kết hợp với `test-api.http`:
-    1. Gửi `POST /shipments` (`201 Created`) để lấy `trackingCode` thật do server sinh ra (ví dụ `TRK-20261212-74253E`, trạng thái `Created`).
-    2. Dán `trackingCode` vào ô nhập trên `ws-test.html`, bấm **Kết nối** (giữ nguyên kết nối mở) và cập nhật `@code` trong `test-api.http`.
-    3. Gửi lần lượt các request chuyển trạng thái hợp lệ (`Created -> InTransit`, `InTransit -> AtHub`, `AtHub -> Delivered`), xác nhận mỗi request trả `200 OK` và trình duyệt nhận đầy đủ payload JSON (`trackingCode`, `previousStatus`, `status`, `location`, `note`, `timestamp`, `notifiedAt`).
-    4. Chạy các ca lỗi (`400 Bad Request`) sau khi đã `Delivered` hoặc sai thứ tự state machine để xác nhận hệ thống chặn đúng và không phát event lỗi ra WebSocket; đối chiếu lại `GET /shipments/{code}/history` và `GET /notifications`.
-- **Quản lý mã nguồn:**
-  - Hoàn tất kiểm thử E2E, cập nhật tài liệu luồng làm việc và gắn tag `week-4` trên nhánh `main`.
+# Terminal 2: NotificationService
+dotnet run --project NotificationService
+Lưu ý: Kiểm tra appsettings.json hoặc biến môi trường để đảm bảo chuỗi kết nối PostgreSQL, RabbitMQ host và JWT secret đồng nhất giữa các service.Bước 3: Chạy FrontendMở terminal thứ 3:Bashcd frontend
+npm install
+npm run dev
+Truy cập giao diện tại http://localhost:5173.4. API Endpoints & Contract chínhTất cả các endpoint nghiệp vụ (ngoài /auth/login) yêu cầu header Authorization: Bearer <JWT_TOKEN>.MethodEndpointMô tảPOST/auth/loginĐăng nhập tài khoản (ví dụ operator), trả JWT Bearer tokenGET/shipments/{trackingCode}Lấy thông tin & trạng thái hiện tại của bưu gửi (404 nếu không tồn tại)GET/shipments/{trackingCode}/historyLấy lịch sử sự kiện hành trình (object bọc mảng history)POST/shipments/{trackingCode}/eventsGhi nhận sự kiện / chuyển trạng thái mới (400 nếu vi phạm rule nghiệp vụ)Ví dụ response GET /shipments/{trackingCode}/history{
+  "trackingCode": "TRK-20261219-EE5C86",
+  "sender": "Kho Cao Bằng",
+  "receiver": "Lê Thu Hà - Ba Đình, Hà Nội",
+  "location": "Bưu cục trung tâm tỉnh Thái Nguyên",
+  "status": "Delivered",
+  "timestamp": "2026-12-19T01:10:25.398951Z",
+  "history": [
+    {
+      "id": "e26cd061-86c0-458c-9707-a9a477409aa4",
+      "trackingCode": "TRK-20261219-EE5C86",
+      "status": "Created",
+      "location": "Bưu cục trung tâm Cao Bằng",
+      "note": "Khởi tạo bưu gửi",
+      "timestamp": "2026-12-19T00:00:00Z"
+    }
+  ]
+}
+5. Quy tắc nghiệp vụ & Kiểm thử nhanhState Machine RulesVòng đời tiêu chuẩn: Created → InTransit ↔ AtHub → Delivered (hoặc Failed).Terminal states: Các đơn đã ở trạng thái Delivered hoặc Failed không được phép chuyển trạng thái tiếp (API trả 400 Bad Request).Checklist nghiệm thu (Smoke Test)Auth & Tra cứu: Đăng nhập operator, tra cứu mã hợp lệ → HTTP 200, hiển thị đầy đủ thông tin người gửi/nhận và timeline sự kiện.Realtime SignalR: Mở một mã đang hoạt động (Created / InTransit / AtHub), cập nhật trạng thái từ form Cập nhật trạng thái → khung Sự kiện Real-time và Lịch sử hành trình tự động cập nhật không cần reload trang.Edge cases:Tra cứu mã chưa tồn tại → trả 404 Not Found và hiển thị thông báo trên UI.Cố gắng cập nhật mã đã Delivered / Failed → backend chặn và trả 400 Bad Request.6. Xử lý sự cố thường gặp (Troubleshooting)HTTP 200 ở /history nhưng giao diện không hiện sự kiện: Đảm bảo frontend parse đúng mảng histData.history thay vì đọc trực tiếp histData hoặc histData.events.Không nhận được cập nhật Realtime: Kiểm tra NotificationService (5229) đã chạy, RabbitMQ (5672) đã kết nối, và client đã subscribe đúng group theo trackingCode.HTTP 401 Unauthorized: Token JWT hết hạn hoặc chưa đăng nhập lại qua POST /auth/login.
+Nếu bạn có thêm `docker-compose.yml` trong repo, bảo mình để mình bổ sung thêm mục **Chạy bằng
+```

@@ -9,8 +9,17 @@ builder.Services.AddSingleton<NotificationStore>();
 builder.Services.AddSingleton<TrackingWebSocketManager>();
 builder.Services.AddHostedService<ShipmentEventConsumer>();
 
+builder.Services.AddCors(options =>
+{
+    options.AddDefaultPolicy(policy =>
+        policy.AllowAnyOrigin()
+              .AllowAnyHeader()
+              .AllowAnyMethod());
+});
+
 var app = builder.Build();
 
+app.UseCors();
 app.UseWebSockets();
 
 app.MapGet("/notifications", (NotificationStore store) => Results.Ok(store.GetAll()));
